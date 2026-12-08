@@ -1,0 +1,92 @@
+name: APK Android
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Um push novo cancela o build anterior do mesmo branch.
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v7
+
+      - name: Node 24 (com cache do npm)
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Java 21 (Temurin)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Conferir versões
+        run: |
+          node -v
+          java -version
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Sincronizar o Capacitor com o projeto android
+        run: |
+          npx cap sync android
+          # O sync grava a configuração dentro do projeto Android: o build falha cedo se ela faltar.
+          cat android/app/src/main/assets/capacitor.config.json
+
+      # Todo APK precisa sair com a mesma chave, senão o celular recusa a atualização.
+      - name: Chave de assinatura
+        run: |
+          mkdir -p "$HOME/.android"
+          echo "KEYSTORE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+          if [ -f android/debug.keystore ]; then
+            cp android/debug.keystore "$HOME/.android/debug.keystore"
+            echo "KEYSTORE_NOVA=false" >> "$GITHUB_ENV"
+            echo "Usando android/debug.keystore do repositório."
+          else
+            echo "KEYSTORE_NOVA=true" >> "$GITHUB_ENV"
+            echo "::warning::Sem android/debug.keystore no repositório: o Gradle vai criar uma chave nova. Baixe o artefato debug.keystore e faça commit dele em android/."
+          fi
+
+      - name: Gerar o APK de debug
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Conferir o APK
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh "$APK"
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          # Mostra o SHA-256 da chave: deve ser o mesmo em todo build.
+          "$APKSIGNER" verify --print-certs "$APK" | grep -i "SHA-256"
+
+      - name: Publicar o APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          archive: false
+          if-no-files-found: error
+
+      - name: Publicar a chave nova (só quando o Gradle a criou)
+        if: env.KEYSTORE_NOVA == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.KEYSTORE }}
+          archive: false
+          include-hidden-files: true
+          if-no-files-found: error
