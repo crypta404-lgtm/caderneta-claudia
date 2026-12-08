@@ -1,7 +1,17 @@
 name: APK Android
 
+# O app abre as telas direto da Vercel (server.url): mudar páginas, CSS ou a API não pede
+# APK novo. Só gera quando muda o que vai DENTRO do APK. Para forçar, use "Run workflow".
 on:
   push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "!android/**/build/**"
+      - "capacitor.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/apk.yml"
   workflow_dispatch:
 
 permissions:
@@ -13,7 +23,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # O package.json também muda em atualização do Next, que não afeta o APK.
+  # Quando só ele (ou o lock) mudou, só segue se a mudança mexeu em pacote do Capacitor.
+  verificar:
+    runs-on: ubuntu-latest
+    outputs:
+      gerar: ${{ steps.decidir.outputs.gerar }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Decidir se precisa de APK novo
+        id: decidir
+        env:
+          ANTES: ${{ github.event.before }}
+        run: |
+          gerar() { echo "gerar=$1" >> "$GITHUB_OUTPUT"; echo "Gerar APK: $1 ($2)"; }
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then gerar true "pedido manual"; exit 0; fi
+          if [ -z "$ANTES" ] || ! git cat-file -e "$ANTES^{commit}" 2>/dev/null; then gerar true "sem commit anterior para comparar"; exit 0; fi
+          ARQUIVOS=$(git diff --name-only "$ANTES" "$GITHUB_SHA")
+          echo "$ARQUIVOS"
+          if echo "$ARQUIVOS" | grep -qvE '^package(-lock)?\.json$'; then gerar true "mudou o app Android, o capacitor.config.ts ou o workflow"; exit 0; fi
+          if git diff "$ANTES" "$GITHUB_SHA" -- package.json package-lock.json | grep -qE '^[+-].*@capacitor/'; then gerar true "mudou pacote do Capacitor"; exit 0; fi
+          gerar false "só dependências do site mudaram"
+
   apk:
+    needs: verificar
+    if: needs.verificar.outputs.gerar == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Baixar o código
