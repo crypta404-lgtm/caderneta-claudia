@@ -82,8 +82,9 @@ jobs:
           archive: false
           if-no-files-found: error
 
-      - name: Publicar a chave nova (só quando o Gradle a criou)
-        if: env.KEYSTORE_NOVA == 'true'
+      # Sempre publica a chave usada, ao lado do APK, para ter uma cópia à mão.
+      # Quando KEYSTORE_NOVA for true, é uma chave nova: faça commit dela em android/debug.keystore.
+      - name: Publicar a chave de assinatura
         uses: actions/upload-artifact@v7
         with:
           path: ${{ env.KEYSTORE }}
